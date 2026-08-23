@@ -1,0 +1,36 @@
+.architecture-canvas .react-flow__controls {
+  overflow: hidden;
+  border: 2px solid #64748b;
+  border-radius: 12px;
+  box-shadow: 0 10px 25px rgb(0 0 0 / 35%);
+}
+
+.architecture-canvas .react-flow__controls-button {
+  display: flex;
+  width: 44px;
+  height: 42px;
+  align-items: center;
+  justify-content: center;
+  border-bottom: 1px solid #475569 !important;
+  background: #0f172a !important;
+  color: white !important;
+}
+
+.architecture-canvas .react-flow__controls-button:hover {
+  background: #334155 !important;
+}
+
+.architecture-canvas .react-flow__controls-button svg {
+  width: 22px;
+  height: 22px;
+  transform: scale(1.2);
+  stroke-width: 3px;
+}
+
+.architecture-canvas .react-flow__minimap {
+  overflow: hidden;
+  border: 3px solid #34d399 !important;
+  border-radius: 12px;
+  background: #0f172a !important;
+  box-shadow: 0 10px 25px rgb(0 0 0 / 35%);
+}
