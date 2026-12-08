@@ -7,6 +7,7 @@ import {
   receiveGitHubWebhook,
   reviewAimoEvent,
   requireAimoAccess,
+  testGeminiConnection,
   verifyGitHubSignature,
 } from "./githubWebhookController.js";
 import { protect } from "../middleware/authMiddleware.js";
@@ -278,6 +279,15 @@ test("reports configuration without exposing secrets", async () => {
   assert.equal(res.body.configured, true);
   assert.equal(typeof res.body.geminiConfigured, "boolean");
   assert.equal(JSON.stringify(res.body).includes(process.env.GITHUB_WEBHOOK_SECRET), false);
+});
+
+test("Gemini diagnostic reports missing server configuration without making an API call", async () => {
+  const res = buildResponse();
+
+  await testGeminiConnection({}, res);
+
+  assert.equal(res.statusCode, 503);
+  assert.match(res.body.message, /GEMINI_API_KEY is not configured/);
 });
 
 test("builds the GitHub pull request changed-files request", async () => {

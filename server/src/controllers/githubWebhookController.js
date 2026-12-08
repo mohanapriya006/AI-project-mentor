@@ -3,6 +3,7 @@ import { extractGitHubChanges } from "../services/githubDiffService.js";
 import { runAimoReview } from "../services/aimoReviewService.js";
 import { aimoEventStore } from "../services/aimoEventStore.js";
 import { publishGitHubReview } from "../services/githubReviewPublisher.js";
+import { GoogleGenAI } from "@google/genai";
 
 const MAX_EVENTS = 20;
 
@@ -340,6 +341,33 @@ export const getGitHubWebhookStatus = async (req, res) => {
   } catch (error) {
     console.error("Could not load AIMO event history:", error.message);
     return res.status(503).json({ success: false, message: "Could not load AIMO event history from MongoDB." });
+  }
+};
+
+export const testGeminiConnection = async (_req, res) => {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.status(503).json({ success: false, message: "GEMINI_API_KEY is not configured on the server." });
+  }
+
+  const model = process.env.GEMINI_MODEL || "gemini-3.5-flash";
+  try {
+    const ai = new GoogleGenAI({ apiKey });
+    await ai.models.generateContent({
+      model,
+      contents: "Reply with OK.",
+      config: { maxOutputTokens: 8, temperature: 0 },
+    });
+    return res.status(200).json({ success: true, model, message: "Gemini API request succeeded from this backend." });
+  } catch (error) {
+    let message = error.body || error.error || error.message || "Gemini API request failed.";
+    if (typeof message !== "string") message = JSON.stringify(message);
+    return res.status(502).json({
+      success: false,
+      model,
+      providerStatus: error.statusCode || error.status || null,
+      message: String(message).slice(0, 1500),
+    });
   }
 };
 

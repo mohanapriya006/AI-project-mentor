@@ -17,6 +17,8 @@ function AimoGitHubPage() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [publishingEventId, setPublishingEventId] = useState(null);
   const [reviewingEventId, setReviewingEventId] = useState(null);
+  const [geminiDiagnostic, setGeminiDiagnostic] = useState(null);
+  const [isTestingGemini, setIsTestingGemini] = useState(false);
 
   const refreshStatus = async () => {
     setIsRefreshing(true);
@@ -56,6 +58,25 @@ function AimoGitHubPage() {
       setError(requestError.response?.data?.message || "Could not review this GitHub change.");
     } finally {
       setReviewingEventId(null);
+    }
+  };
+
+  const testGemini = async () => {
+    setIsTestingGemini(true);
+    setGeminiDiagnostic(null);
+    try {
+      const response = await api.post("/github/diagnostics/gemini");
+      setGeminiDiagnostic({ success: true, ...response.data });
+    } catch (requestError) {
+      const details = requestError.response?.data;
+      setGeminiDiagnostic({
+        success: false,
+        model: details?.model,
+        providerStatus: details?.providerStatus,
+        message: details?.message || "Could not reach the Gemini diagnostic endpoint.",
+      });
+    } finally {
+      setIsTestingGemini(false);
     }
   };
 
@@ -109,6 +130,20 @@ function AimoGitHubPage() {
               ? "Gemini API key is configured for the review agents."
               : "Gemini API key is missing. Set GEMINI_API_KEY on the server to run AI review."}
           </p>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <button onClick={testGemini} disabled={isTestingGemini || !status?.geminiConfigured} className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:border-violet-500 disabled:opacity-50">
+              {isTestingGemini ? "Testing Gemini…" : "Test Gemini from backend"}
+            </button>
+            <span className="text-xs text-slate-500">Manual check; sends one short request using GEMINI_MODEL.</span>
+          </div>
+          {geminiDiagnostic && (
+            <p role="status" className={`mt-3 break-words text-sm ${geminiDiagnostic.success ? "text-emerald-300" : "text-rose-300"}`}>
+              {geminiDiagnostic.success ? "Gemini test passed" : "Gemini test failed"}
+              {geminiDiagnostic.model ? ` · ${geminiDiagnostic.model}` : ""}
+              {geminiDiagnostic.providerStatus ? ` · HTTP ${geminiDiagnostic.providerStatus}` : ""}
+              {geminiDiagnostic.message ? ` — ${geminiDiagnostic.message}` : ""}
+            </p>
+          )}
           <p className="mt-3 text-sm text-slate-400">
             {status?.publicationEnabled
               ? "Automatic publication is enabled for future validated pull request reviews."
