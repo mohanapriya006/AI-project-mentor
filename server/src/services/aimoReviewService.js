@@ -279,10 +279,10 @@ export const runAimoReview = async (event, { ai, model } = {}) => {
     };
   }
 
-  const aiClient = ai || new GoogleGenAI({
-    apiKey: process.env.GEMINI_API_KEY,
-    httpOptions: { retryOptions: { attempts: 1 } },
-  });
+  // No retryOptions means the SDK sends one request and returns its structured
+  // API error body directly. Supplying retryOptions wraps 4xx errors in a
+  // generic AbortError and hides the provider's actionable message.
+  const aiClient = ai || new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
   const selectedModel = model || process.env.GEMINI_MODEL || "gemini-3.5-flash";
   const agents = [await runAgent(aiClient, selectedModel, REVIEW_AGENT, diff)];
   const rawFindings = agents.flatMap((agent) => agent.findings);
