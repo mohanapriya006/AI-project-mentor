@@ -1,11 +1,10 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { extractGitHubChanges } from "../services/githubDiffService.js";
 import { runAimoReview } from "../services/aimoReviewService.js";
+import { aimoEventStore } from "../services/aimoEventStore.js";
+import { publishGitHubReview } from "../services/githubReviewPublisher.js";
 
 const MAX_EVENTS = 20;
-const recentDeliveries = new Set();
-const inFlightDeliveries = new Set();
-const recentEvents = [];
 
 export const hasGitHubWebhookSecret = () => Boolean(process.env.GITHUB_WEBHOOK_SECRET);
 
@@ -27,10 +26,7 @@ export const verifyGitHubSignature = (rawBody, signature, secret) => {
   const providedBuffer = Buffer.from(signature);
   const expectedBuffer = Buffer.from(expected);
 
-  return (
-    providedBuffer.length === expectedBuffer.length &&
-    timingSafeEqual(providedBuffer, expectedBuffer)
-  );
+  return providedBuffer.length === expectedBuffer.length && timingSafeEqual(providedBuffer, expectedBuffer);
 };
 
 const summarizeEvent = (eventName, payload) => {
@@ -47,8 +43,8 @@ const summarizeEvent = (eventName, payload) => {
       url: pullRequest.html_url || null,
       headSha: pullRequest.head?.sha || null,
       beforeSha: null,
-      receivedAt: new Date().toISOString(),
-      reviewStatus: "queued_for_phase_2",
+      receivedAt: new Date(),
+      reviewStatus: "received",
       extractionStatus: "pending",
       changedFiles: [],
       totalChangedFiles: 0,
@@ -62,12 +58,66 @@ const summarizeEvent = (eventName, payload) => {
     ref: payload.ref || null,
     headSha: payload.after || null,
     beforeSha: payload.before || null,
-    receivedAt: new Date().toISOString(),
-    reviewStatus: "queued_for_phase_2",
+    receivedAt: new Date(),
+    reviewStatus: "received",
     extractionStatus: "pending",
     changedFiles: [],
     totalChangedFiles: 0,
   };
+};
+
+const toStoredEvent = (event) => ({
+  deliveryId: event.deliveryId || undefined,
+  kind: event.kind,
+  action: event.action,
+  repository: event.repository,
+  number: event.number ?? null,
+  title: event.title || "",
+  url: event.url || null,
+  ref: event.ref || null,
+  headSha: event.headSha || null,
+  beforeSha: event.beforeSha || null,
+  receivedAt: event.receivedAt || new Date(),
+  reviewStatus: event.reviewStatus,
+  extractionStatus: event.extractionStatus,
+  analysisStatus: event.analysisStatus || "pending",
+  analysisMessage: event.analysisMessage || null,
+  error: event.error || null,
+  totalChangedFiles: event.totalChangedFiles || 0,
+  filesTruncated: Boolean(event.filesTruncated),
+  patchesTruncated: Boolean(event.patchesTruncated),
+  changedFiles: (event.changedFiles || []).map(({ filename, status, additions, deletions, patchAvailable, patchTruncated }) => ({
+    filename,
+    status,
+    additions,
+    deletions,
+    patchAvailable,
+    patchTruncated,
+  })),
+  aiReview: event.aiReview || null,
+  publishStatus: event.publishStatus || "not_ready",
+  publicationMessage: event.publicationMessage || null,
+  publicationUrl: event.publicationUrl || null,
+  githubReviewId: event.githubReviewId || null,
+  publishedAt: event.publishedAt || null,
+});
+
+const publicEvent = (event) => {
+  const { deliveryId, changedFiles, __v, ...details } = event;
+  return { ...details, changedFiles: changedFiles || [] };
+};
+
+const isCompleted = (event) => {
+  if (!event) return false;
+  if (event.extractionStatus === "unavailable") return true;
+  if (event.reviewStatus === "no_reviewable_diff") return true;
+  return event.extractionStatus === "complete" && event.analysisStatus !== "processing";
+};
+
+const isCurrentlyProcessing = (event) => {
+  if (!event || !(event.extractionStatus === "processing" || event.analysisStatus === "processing")) return false;
+  const updated = new Date(event.updatedAt || event.receivedAt).getTime();
+  return Date.now() - updated < 10 * 60 * 1000;
 };
 
 export const receiveGitHubWebhook = async (req, res) => {
@@ -94,41 +144,68 @@ export const receiveGitHubWebhook = async (req, res) => {
   if (configuredRepository && deliveredRepository !== configuredRepository) {
     return res.status(202).json({ success: true, accepted: false, message: "Event ignored because it is not from the configured AIMO repository." });
   }
-  const isPullRequest =
-    eventName === "pull_request" &&
-    ["opened", "reopened", "synchronize"].includes(payload.action);
-  const isPush = eventName === "push";
 
+  const isPullRequest = eventName === "pull_request" && ["opened", "reopened", "synchronize"].includes(payload.action);
+  const isPush = eventName === "push";
   if (!isPullRequest && !isPush) {
     return res.status(202).json({ success: true, accepted: false, message: "Event ignored; no review trigger is configured for it." });
   }
 
-  if (deliveryId && (recentDeliveries.has(deliveryId) || inFlightDeliveries.has(deliveryId))) {
-    return res.status(200).json({ success: true, duplicate: true, message: "Webhook delivery was already received." });
+  try {
+    const previous = deliveryId ? await aimoEventStore.findByDeliveryId(deliveryId) : null;
+    if (isCompleted(previous) || isCurrentlyProcessing(previous)) {
+      return res.status(200).json({ success: true, duplicate: true, message: "Webhook delivery is already stored or being processed." });
+    }
+
+    const event = {
+      ...(previous || {}),
+      ...summarizeEvent(eventName, payload),
+      deliveryId: deliveryId || undefined,
+      extractionStatus: "processing",
+      reviewStatus: "fetching_changes",
+      analysisStatus: "pending",
+      analysisMessage: null,
+      error: null,
+      changedFiles: [],
+      totalChangedFiles: 0,
+      filesTruncated: false,
+      patchesTruncated: false,
+      aiReview: null,
+      publishStatus: isPullRequest ? "not_ready" : "not_applicable",
+      publicationMessage: null,
+      publicationUrl: null,
+      githubReviewId: null,
+      publishedAt: null,
+    };
+
+    const record = previous
+      ? await aimoEventStore.update(previous._id, toStoredEvent(event))
+      : await aimoEventStore.create(toStoredEvent(event));
+    if (!record) throw new Error("Could not save the AIMO event record.");
+
+    const backgroundEvent = record.toObject ? record.toObject() : { ...event, ...record };
+    void processGitHubEvent(backgroundEvent, record._id);
+
+    return res.status(202).json({
+      success: true,
+      accepted: true,
+      event: publicEvent(backgroundEvent),
+      message: "GitHub event accepted and saved. Change extraction is running; AI review runs only when you request it.",
+    });
+  } catch (error) {
+    if (error.code === 11000 && deliveryId) {
+      return res.status(200).json({ success: true, duplicate: true, message: "Webhook delivery is already stored." });
+    }
+    console.error("Could not persist AIMO webhook event:", error.message);
+    return res.status(503).json({
+      success: false,
+      accepted: false,
+      message: "Could not save the GitHub event. Check the MongoDB connection and retry the delivery.",
+    });
   }
-
-  const event = deliveryId
-    ? recentEvents.find((item) => item.deliveryId === deliveryId) || summarizeEvent(eventName, payload)
-    : summarizeEvent(eventName, payload);
-  event.deliveryId = deliveryId || null;
-  event.extractionStatus = "processing";
-  event.reviewStatus = "fetching_changes";
-  delete event.error;
-  if (!recentEvents.includes(event)) recentEvents.unshift(event);
-  recentEvents.length = Math.min(recentEvents.length, MAX_EVENTS);
-  if (deliveryId) inFlightDeliveries.add(deliveryId);
-
-  void processGitHubEvent(event, deliveryId);
-
-  return res.status(202).json({
-    success: true,
-    accepted: true,
-    event: publicEvent(event),
-    message: "GitHub event accepted. Changed files are being fetched in the background.",
-  });
 };
 
-const processGitHubEvent = async (event, deliveryId) => {
+const processGitHubEvent = async (event, recordId) => {
   try {
     const extracted = await extractGitHubChanges(event);
     Object.assign(event, extracted, {
@@ -137,81 +214,160 @@ const processGitHubEvent = async (event, deliveryId) => {
     });
     delete event.unavailableReason;
 
-    const hasReviewablePatch = event.changedFiles.some((file) => file.patchAvailable && file.patch);
     if (extracted.unavailableReason) {
       event.analysisStatus = "unavailable";
       event.analysisMessage = extracted.unavailableReason;
-    } else if (!hasReviewablePatch) {
-      event.analysisStatus = "unavailable";
-      event.analysisMessage = "GitHub did not provide patch text for any changed files.";
-      event.reviewStatus = "no_reviewable_diff";
-    } else if (!process.env.GEMINI_API_KEY) {
-      event.analysisStatus = "unavailable";
-      event.analysisMessage = "GEMINI_API_KEY is not configured on the server.";
-      event.reviewStatus = "awaiting_ai_configuration";
     } else {
-      event.analysisStatus = "processing";
-      event.reviewStatus = "ai_reviewing";
-      const report = await runAimoReview(event);
-      event.aiReview = report;
-      event.analysisStatus = report.status;
-      event.analysisMessage = report.message;
-
-      if (report.status === "complete" || report.status === "partial") {
-        if (report.validation.status === "failed") {
-          event.reviewStatus = "validation_failed";
-        } else {
-          event.reviewStatus = report.status === "complete" ? "review_complete" : "review_partial";
-        }
-      } else {
-        event.reviewStatus = "review_failed";
-      }
+      event.analysisStatus = "pending";
+      event.analysisMessage = null;
+      event.reviewStatus = "ready_for_ai";
     }
 
-    const analysisFinished = (["complete", "partial"].includes(event.analysisStatus) && reportValidationSucceeded(event)) ||
-      Boolean(extracted.unavailableReason) || !hasReviewablePatch;
-    if (deliveryId && analysisFinished) {
-      recentDeliveries.add(deliveryId);
-      if (recentDeliveries.size > MAX_EVENTS * 2) {
-        recentDeliveries.delete(recentDeliveries.values().next().value);
-      }
-    }
+    await aimoEventStore.update(recordId, toStoredEvent(event));
+
   } catch (error) {
-    if (event.extractionStatus === "complete") {
-      event.analysisStatus = "failed";
-      event.analysisMessage = error.message;
-      event.reviewStatus = "review_failed";
-    } else {
-      event.extractionStatus = "failed";
-      event.reviewStatus = "extraction_failed";
-      event.error = error.message;
+    event.extractionStatus = "failed";
+    event.reviewStatus = "extraction_failed";
+    event.error = error.message;
+    try {
+      await aimoEventStore.update(recordId, toStoredEvent(event));
+    } catch (persistError) {
+      console.error("Could not persist AIMO processing error:", persistError.message);
     }
-  } finally {
-    if (deliveryId) inFlightDeliveries.delete(deliveryId);
   }
 };
 
-const reportValidationSucceeded = (event) => event.aiReview?.validation?.status !== "failed";
+export const reviewAimoEvent = async (req, res) => {
+  let event;
+  try {
+    event = await aimoEventStore.findById(req.params.eventId);
+    if (!event) return res.status(404).json({ success: false, message: "AIMO event was not found." });
+    if (event.extractionStatus !== "complete") {
+      return res.status(409).json({ success: false, message: "Wait until GitHub finishes extracting the change before reviewing it." });
+    }
+    if (["complete", "partial"].includes(event.analysisStatus) && ["complete", "not_needed"].includes(event.aiReview?.validation?.status)) {
+      return res.status(200).json({ success: true, event: publicEvent(event), alreadyReviewed: true });
+    }
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(503).json({ success: false, message: "GEMINI_API_KEY is not configured on the server." });
+    }
+    const claimed = await aimoEventStore.claimForAnalysis(event._id);
+    if (!claimed) return res.status(409).json({ success: false, message: "This event is already being reviewed or is not ready to review." });
 
-const publicEvent = (event) => {
-  const { deliveryId, changedFiles, ...details } = event;
-  return {
-    ...details,
-    changedFiles: (changedFiles || []).map(({ patch, ...file }) => file),
-  };
+    event = { ...event, ...claimed };
+    const extracted = await extractGitHubChanges(event);
+    if (extracted.unavailableReason) throw new Error(extracted.unavailableReason);
+    event.changedFiles = extracted.changedFiles;
+    const report = await runAimoReview(event);
+    event.aiReview = report;
+    event.analysisStatus = report.status;
+    event.analysisMessage = report.message;
+
+    if (["complete", "partial"].includes(report.status)) {
+      event.reviewStatus = report.validation.status === "failed"
+        ? "validation_failed"
+        : report.status === "complete" ? "review_complete" : "review_partial";
+      event.publishStatus = event.kind === "pull_request" && report.validation.status !== "failed" ? "ready" : "not_applicable";
+    } else {
+      event.reviewStatus = "review_failed";
+      event.publishStatus = event.kind === "pull_request" ? "not_ready" : "not_applicable";
+    }
+
+    await aimoEventStore.update(event._id, toStoredEvent(event));
+    const updated = await aimoEventStore.findById(event._id);
+    if (process.env.AIMO_PUBLISH_REVIEWS?.toLowerCase() === "true" && event.publishStatus === "ready") {
+      try {
+        await performAimoPublication(event._id, event);
+      } catch (error) {
+        console.error("Automatic AIMO GitHub review publishing failed:", error.message);
+      }
+    }
+    return res.status(200).json({ success: true, event: publicEvent(updated) });
+  } catch (error) {
+    if (event?._id) {
+      event.analysisStatus = "failed";
+      event.analysisMessage = error.message || "AIMO review failed.";
+      event.reviewStatus = "review_failed";
+      try { await aimoEventStore.update(event._id, toStoredEvent(event)); } catch { /* preserve the original review error */ }
+    }
+    return res.status(502).json({ success: false, message: error.message || "AIMO review failed." });
+  }
 };
 
-export const getGitHubWebhookStatus = (req, res) => {
-  res.status(200).json({
-    success: true,
-    configured: hasGitHubWebhookSecret(),
-    githubTokenConfigured: Boolean(process.env.GITHUB_TOKEN),
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
-    repositoryConfigured: Boolean(process.env.AIMO_GITHUB_REPOSITORY),
-    accessControlConfigured: Boolean(process.env.AIMO_ALLOWED_EMAIL),
-    endpoint: "/api/github/webhook",
-    supportedEvents: ["pull_request: opened, reopened, synchronize", "push"],
-    recentEvents: recentEvents.map(publicEvent),
-    persistence: "Recent events are held in memory and clear when the server restarts.",
-  });
+const canPublishReview = (event) => event?.kind === "pull_request" &&
+  ["complete", "partial"].includes(event.analysisStatus) &&
+  ["complete", "not_needed"].includes(event.aiReview?.validation?.status);
+
+const performAimoPublication = async (recordId, event) => {
+  const claimed = await aimoEventStore.claimForPublication(recordId);
+  if (!claimed) throw new Error("This review is already published or another publish request is in progress.");
+
+  event.publishStatus = "publishing";
+  event.publicationMessage = null;
+  try {
+    const result = await publishGitHubReview(event);
+    event.publishStatus = "published";
+    event.githubReviewId = result.reviewId;
+    event.publicationUrl = result.url;
+    event.publishedAt = new Date();
+    event.publicationMessage = result.alreadyPublished ? "AIMO review already existed on this pull request." : null;
+    await aimoEventStore.update(recordId, toStoredEvent(event));
+    return result;
+  } catch (error) {
+    event.publishStatus = "failed";
+    event.publicationMessage = error.message;
+    await aimoEventStore.update(recordId, toStoredEvent(event));
+    throw error;
+  }
+};
+
+export const getGitHubWebhookStatus = async (req, res) => {
+  try {
+    const recentEvents = await aimoEventStore.listRecent(MAX_EVENTS);
+    return res.status(200).json({
+      success: true,
+      configured: hasGitHubWebhookSecret(),
+      githubTokenConfigured: Boolean(process.env.GITHUB_TOKEN),
+      geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      publicationEnabled: process.env.AIMO_PUBLISH_REVIEWS?.toLowerCase() === "true",
+      repositoryConfigured: Boolean(process.env.AIMO_GITHUB_REPOSITORY),
+      accessControlConfigured: Boolean(process.env.AIMO_ALLOWED_EMAIL),
+      endpoint: "/api/github/webhook",
+      supportedEvents: ["pull_request: opened, reopened, synchronize", "push"],
+      recentEvents: recentEvents.map(publicEvent),
+      persistence: "Recent events and findings are stored in MongoDB and survive server restarts.",
+    });
+  } catch (error) {
+    console.error("Could not load AIMO event history:", error.message);
+    return res.status(503).json({ success: false, message: "Could not load AIMO event history from MongoDB." });
+  }
+};
+
+export const publishAimoReview = async (req, res) => {
+  try {
+    const event = await aimoEventStore.findById(req.params.eventId);
+    if (!event) return res.status(404).json({ success: false, message: "AIMO event was not found." });
+    if (event.kind !== "pull_request") {
+      return res.status(400).json({ success: false, message: "Only pull request reviews can be published to GitHub." });
+    }
+    if (!canPublishReview(event)) {
+      return res.status(409).json({ success: false, message: "A validated review is required before publishing." });
+    }
+    if (!process.env.GITHUB_TOKEN) {
+      return res.status(503).json({ success: false, message: "Set GITHUB_TOKEN with Pull requests read and write permission to publish reviews." });
+    }
+    if (event.publishStatus === "published") {
+      return res.status(200).json({ success: true, event: publicEvent(event), alreadyPublished: true });
+    }
+
+    const result = await performAimoPublication(event._id, event);
+    const updatedEvent = await aimoEventStore.findById(event._id);
+    return res.status(200).json({ success: true, event: publicEvent(updatedEvent), publication: result });
+  } catch (error) {
+    if (error.message?.includes("already published") || error.message?.includes("in progress")) {
+      return res.status(409).json({ success: false, message: error.message });
+    }
+    console.error("AIMO GitHub review publishing failed:", error.message);
+    return res.status(502).json({ success: false, message: error.message || "Could not publish the GitHub review." });
+  }
 };
