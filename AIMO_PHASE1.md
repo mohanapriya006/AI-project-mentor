@@ -1,10 +1,12 @@
-# AIMO Phases 1–3: GitHub review pipeline
+# AIMO Phases 1–4: GitHub review pipeline
 
 Phase 1 receives signed GitHub `push` and pull request (`opened`, `reopened`, `synchronize`) webhooks. It verifies GitHub's SHA-256 HMAC signature, rejects invalid or malformed deliveries, ignores unrelated events, and prevents duplicate delivery processing during the current server session.
 
 Phase 2 fetches changed-file metadata and diffs from GitHub for supported pull request and push events. The webhook responds quickly and performs extraction in the background. Diff data is held in memory, capped at 50 files and 120,000 patch characters per event, and is not returned to the browser. The React page displays filenames and line counts.
 
-Phase 3 runs four focused Gemini review agents in parallel: bug detection, security, performance, and code quality. The agents return structured findings that are shown in the React page. Diff text is treated as untrusted input, AI context is capped at 18,000 characters per agent, and each agent returns at most 10 findings. The webhook can be restricted to one repository, and the dashboard results are limited to one configured account email. Findings have not yet been independently validated or deduplicated, and are not posted as GitHub comments; those are later-phase features. No MongoDB schema or collection changes are required.
+Phase 3 runs four focused Gemini review agents in parallel: bug detection, security, performance, and code quality. Diff text is treated as untrusted input, AI context is capped at 18,000 characters per agent, and each agent returns at most 10 findings.
+
+Phase 4 merges similar findings, checks that each reported file and line is present in the changed diff, and asks a validation agent to confirm each remaining finding. Findings are shown only after validation succeeds; if validation fails, candidates are withheld. The webhook can be restricted to one repository, and dashboard results are limited to one configured account email. GitHub comments are not posted yet. No MongoDB schema or collection changes are required.
 
 Recent event summaries and extracted patches are held in server memory, so they reset when the API restarts.
 

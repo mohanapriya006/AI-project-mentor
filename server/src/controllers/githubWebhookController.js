@@ -158,13 +158,17 @@ const processGitHubEvent = async (event, deliveryId) => {
       event.analysisMessage = report.message;
 
       if (report.status === "complete" || report.status === "partial") {
-        event.reviewStatus = report.status === "complete" ? "review_complete" : "review_partial";
+        if (report.validation.status === "failed") {
+          event.reviewStatus = "validation_failed";
+        } else {
+          event.reviewStatus = report.status === "complete" ? "review_complete" : "review_partial";
+        }
       } else {
         event.reviewStatus = "review_failed";
       }
     }
 
-    const analysisFinished = ["complete", "partial"].includes(event.analysisStatus) ||
+    const analysisFinished = (["complete", "partial"].includes(event.analysisStatus) && reportValidationSucceeded(event)) ||
       Boolean(extracted.unavailableReason) || !hasReviewablePatch;
     if (deliveryId && analysisFinished) {
       recentDeliveries.add(deliveryId);
@@ -186,6 +190,8 @@ const processGitHubEvent = async (event, deliveryId) => {
     if (deliveryId) inFlightDeliveries.delete(deliveryId);
   }
 };
+
+const reportValidationSucceeded = (event) => event.aiReview?.validation?.status !== "failed";
 
 const publicEvent = (event) => {
   const { deliveryId, changedFiles, ...details } = event;

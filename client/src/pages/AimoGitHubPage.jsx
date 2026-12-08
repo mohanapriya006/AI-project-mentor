@@ -47,12 +47,12 @@ function AimoGitHubPage() {
         <div className="flex items-center gap-3">
           <div className="rounded-xl bg-violet-600 p-3"><GitBranch size={25} /></div>
           <div>
-            <p className="text-sm font-semibold text-violet-400">AIMO · PHASE 3</p>
-            <h2 className="text-2xl font-bold">Multi-agent AI code review</h2>
+            <p className="text-sm font-semibold text-violet-400">AIMO · PHASE 4</p>
+            <h2 className="text-2xl font-bold">Validated multi-agent review</h2>
           </div>
         </div>
         <p className="mt-5 max-w-3xl leading-7 text-slate-300">
-          AIMO fetches changed-file patches and reviews them with four focused Gemini agents for bugs, security, performance, and code quality. Patch data stays on the backend.
+          AIMO combines duplicate findings, verifies reported files and changed lines, then asks a validation agent to check whether each finding is supported by the diff.
         </p>
       </section>
 
@@ -112,7 +112,9 @@ function AimoGitHubPage() {
                   {event.extractionStatus === "complete" && (
                     <p className={`mt-2 text-xs ${["complete", "partial"].includes(event.analysisStatus) ? "text-emerald-300" : event.analysisStatus === "failed" ? "text-rose-300" : "text-amber-300"}`}>
                       {event.analysisStatus === "complete"
-                        ? "Four-agent review complete"
+                        ? event.aiReview?.validation?.status === "failed"
+                          ? "Validation failed; unverified findings are withheld"
+                          : "Review and finding validation complete"
                         : event.analysisStatus === "partial"
                           ? "Review partially complete; one or more agents failed"
                           : event.analysisStatus === "processing"
@@ -141,18 +143,25 @@ function AimoGitHubPage() {
                       ))}
                     </div>
                   )}
+                  {event.aiReview?.validation && (
+                    <p className={`mt-3 text-xs ${event.aiReview.validation.status === "failed" ? "text-rose-300" : "text-slate-400"}`}>
+                      Validation: {event.aiReview.validation.status} · {event.aiReview.validation.acceptedCount} accepted · {event.aiReview.validation.rejectedCount} rejected · {event.aiReview.validation.duplicatesRemoved} duplicates merged
+                      {event.aiReview.validation.message ? ` — ${event.aiReview.validation.message}` : ""}
+                    </p>
+                  )}
                   {event.aiReview?.findings?.length > 0 && (
                     <div className="mt-4 space-y-3 border-t border-slate-800 pt-4">
-                      <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">AI findings · {event.aiReview.findings.length}</p>
+                      <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Validated findings · {event.aiReview.findings.length}</p>
                       {event.aiReview.findings.map((finding, findingIndex) => (
                         <article key={`${finding.agent}-${finding.file}-${finding.line}-${findingIndex}`} className={`rounded-lg border p-3 ${severityStyles[finding.severity] || severityStyles.INFO}`}>
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <p className="text-sm font-semibold">{finding.title}</p>
                             <span className="text-[10px] font-bold">{finding.severity} · {finding.confidence}</span>
                           </div>
-                          <p className="mt-1 text-xs opacity-80">{finding.file}{finding.line ? `:${finding.line}` : ""} · {finding.agent}</p>
+                          <p className="mt-1 text-xs opacity-80">{finding.file}{finding.line ? `:${finding.line}` : ""} · {(finding.agents || [finding.agent]).join(", ")}</p>
                           {finding.evidence && <p className="mt-2 text-sm leading-5">{finding.evidence}</p>}
                           {finding.suggestion && <p className="mt-2 text-sm leading-5"><strong>Suggestion:</strong> {finding.suggestion}</p>}
+                          {finding.validationReason && <p className="mt-2 text-xs opacity-70">Validated: {finding.validationReason}</p>}
                         </article>
                       ))}
                       {event.aiReview.contextTruncated && <p className="text-xs text-amber-300">The diff was shortened to fit the AI review context limit.</p>}
