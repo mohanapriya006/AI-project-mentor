@@ -409,6 +409,7 @@ import TestingDeploymentPage from "./pages/TestingDeploymentPage";
 import VivaPrepPage from "./pages/VivaPrepPage";
 import DocumentationPage from "./pages/DocumentationPage";
 import ResumeReviewPage from "./pages/ResumeReviewPage";
+import AimoGitHubPage from "./pages/AimoGitHubPage";
 
 function Header() {
   const navigate = useNavigate();
@@ -621,6 +622,15 @@ function App() {
   element={
     <ProtectedRoute>
       <ResumeReviewPage />
+    </ProtectedRoute>
+  }
+/>
+
+<Route
+  path="/aimo/github"
+  element={
+    <ProtectedRoute>
+      <AimoGitHubPage />
     </ProtectedRoute>
   }
 />

@@ -127,6 +127,7 @@ import {
   GraduationCap,
   FileText,
   FileSearch,
+  GitBranch,
 } from "lucide-react";
 import useProjectStore from "../store/projectStore";
 
@@ -262,6 +263,15 @@ function DashboardPage() {
   icon: FileSearch,
   color: "bg-cyan-600",
   path: "/resume-review",
+  available: true,
+},
+
+{
+  title: "AIMO GitHub Integration",
+  description: "Configure and inspect secure GitHub push and pull request webhook events.",
+  icon: GitBranch,
+  color: "bg-slate-700",
+  path: "/aimo/github",
   available: true,
 },
 
